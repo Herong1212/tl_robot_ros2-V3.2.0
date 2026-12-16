@@ -77,7 +77,7 @@ using JointState = sensor_msgs::msg::JointState;
  * @brief 信息查询测试节点
  *
  * 流程：连接机械臂 → 依次查询全部信息查询类服务 → 读取信息话题 → 断开连接。
- * 统一通过 callService<> / callTrigger() 同步调用并打印结果。
+ * 同步调用服务并打印结果，FK 和 IK 分别按各自的 status 判断是否成功。
  */
 class InfoQueryDemo : public rclcpp::Node
 {
@@ -224,10 +224,10 @@ private:
     return resp->success;
   }
 
-  /// 泛型服务调用：同步等待并打印 success/message，返回响应供调用方打印额外字段
+  /// 同步等待服务响应，具体的成功条件由调用方判断。
   template <typename Srv>
-  typename Srv::Response::SharedPtr callService(const typename rclcpp::Client<Srv>::SharedPtr& cli,
-                                                typename Srv::Request::SharedPtr req, const std::string& label)
+  typename Srv::Response::SharedPtr sendAndWait(const typename rclcpp::Client<Srv>::SharedPtr& cli,
+                                                const typename Srv::Request::SharedPtr& req, const std::string& label)
   {
     if (!cli)
       return nullptr;
@@ -243,7 +243,17 @@ private:
       RCLCPP_WARN(this->get_logger(), "  [%s] 调用超时/异常", label.c_str());
       return nullptr;
     }
-    auto resp = future.get();
+    return future.get();
+  }
+
+  /// 仅用于响应包含 success 和 message 的查询服务。
+  template <typename Srv>
+  typename Srv::Response::SharedPtr callService(const typename rclcpp::Client<Srv>::SharedPtr& cli,
+                                                const typename Srv::Request::SharedPtr& req, const std::string& label)
+  {
+    auto resp = sendAndWait<Srv>(cli, req, label);
+    if (!resp)
+      return nullptr;
     if (resp->success)
     {
       RCLCPP_INFO(this->get_logger(), "  ✓ %s 成功", label.c_str());
@@ -587,7 +597,7 @@ void tl_example::InfoQueryDemo::testInfoQuery()
     auto req = std::make_shared<tl_ros2_interface::srv::Fk::Request>();
     req->frame = 1; // 仅支持 1=基坐标
     req->joints = last_joint_state_->position;
-    auto resp = callService<tl_ros2_interface::srv::Fk>(fk_cli_, req, "fk(frame=1, local)");
+    auto resp = sendAndWait<tl_ros2_interface::srv::Fk>(fk_cli_, req, "fk(frame=1, local)");
     if (resp && resp->status == 0)
     {
       RCLCPP_INFO(this->get_logger(), "      pos = [%.3f, %.3f, %.3f] m", resp->pose.position.x, resp->pose.position.y,
@@ -615,7 +625,7 @@ void tl_example::InfoQueryDemo::testInfoQuery()
     req->form = 0;
     // reference_pos 必填，用于选择离参考点最近的形态。
     req->reference_pos = last_joint_state_->position;
-    auto resp = callService<tl_ros2_interface::srv::Ik>(ik_cli_, req, "ik(frame=1, local)");
+    auto resp = sendAndWait<tl_ros2_interface::srv::Ik>(ik_cli_, req, "ik(frame=1, local)");
     // status：0~5 为成功（OK / 各类奇异 / 换支），6~9 失败，-1 参数错误、-2 未连接。
     if (resp && resp->status >= 0 && resp->status <= 5)
     {
